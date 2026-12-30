@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>BalanceBot drive</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#111214,#ececec);
+--key:light-dark(#f7f7f8,#22242a);--edge:light-dark(#b9bbc0,#3a3d45);--dim:light-dark(#55585e,#a3a6ad);
+--accent:#ff4f00;--ok:light-dark(#0a7a3d,#37c97a);--bad:light-dark(#b3261e,#ff7a70)}
+*{box-sizing:border-box;min-width:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,system-ui,sans-serif;
+display:flex;flex-direction:column;align-items:center;gap:22px;padding:24px 16px 32px;touch-action:none;overflow-x:clip}
+h1{font-weight:700;font-size:36px;line-height:1.05;margin:4px 0 0}
+.lights{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.light{display:flex;align-items:center;gap:8px;padding:6px 12px;border:1px solid var(--edge);border-radius:999px;font-size:14px}
+.light i{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.light.on i{background:var(--ok)}.light.off i{background:var(--bad)}
+.pad{display:grid;grid-template-columns:repeat(3,minmax(0,104px));grid-template-rows:repeat(3,104px);gap:12px;width:min(100%,336px)}
+button{font:500 17px Geist,system-ui,sans-serif;border:1.5px solid var(--edge);border-radius:22px;background:var(--key);
+color:var(--ink);touch-action:none;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+button svg{width:30px;height:30px}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button.held{background:var(--accent);border-color:var(--accent);color:#fff}
+#stop{background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:700}
+.f{grid-column:2;grid-row:1}.l{grid-column:1;grid-row:2}#stop{grid-column:2;grid-row:2}.r{grid-column:3;grid-row:2}.b{grid-column:2;grid-row:3}
+.speed{width:min(100%,336px);display:grid;gap:8px}
+.speed div{display:flex;justify-content:space-between;font-size:14px;color:var(--dim)}
+.speed b{color:var(--ink);font-size:20px}
+input[type=range]{width:100%;accent-color:var(--accent);height:44px}
+p{font-size:14px;color:var(--dim);max-width:336px;text-align:center;margin:0}
+#keybox{display:none;width:min(100%,336px);gap:10px}
+#keybox input{flex:1;font:16px Geist,system-ui,sans-serif;padding:12px;border:1.5px solid var(--edge);border-radius:12px;background:var(--key);color:var(--ink);-webkit-user-select:text;user-select:text}
+#keybox button{padding:0 18px;border-radius:12px;background:var(--accent);border-color:var(--accent);color:#fff}
+@media(prefers-reduced-motion:no-preference){button{transition:background .08s}}
+</style>
+</head>
+<body>
+<h1>BalanceBot</h1>
+<div class="lights">
+  <span class="light" id="srv"><i></i>Server: connecting</span>
+  <span class="light" id="bot"><i></i>Robot: unknown</span>
+</div>
+
+<form id="keybox"><input id="key" placeholder="Robot code from the owner" autocomplete="off"><button>Go</button></form>
+
+<div class="pad">
+  <button class="f" data-l="1" data-r="1" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M12 5l7 9H5z" fill="currentColor"/></svg>Forward</button>
+  <button class="l" data-l="-1" data-r="1" aria-label="Left"><svg viewBox="0 0 24 24"><path d="M5 12l9-7v14z" fill="currentColor"/></svg>Left</button>
+  <button id="stop">STOP</button>
+  <button class="r" data-l="1" data-r="-1" aria-label="Right"><svg viewBox="0 0 24 24"><path d="M19 12l-9 7V5z" fill="currentColor"/></svg>Right</button>
+  <button class="b" data-l="-1" data-r="-1" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M12 19l-7-9h14z" fill="currentColor"/></svg>Back</button>
+</div>
+
+<label class="speed"><div>Speed <b id="pct">40%</b></div><input id="spd" type="range" min="20" max="70" value="40"></label>
+
+<p>Hold a button to drive, let go to stop. The robot also stops by itself if your connection drops. Arrow keys work on a laptop.</p>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const URL_ = 'wss://broker.emqx.io:8084/mqtt';
+let key = location.hash.slice(1).replace(/[^a-f0-9]/gi, '');
+let client = null, dir = null, lastBeat = 0;
+
+function light(el, state, text) { el.className = 'light ' + state; el.lastChild.textContent = text; }
+
+function connect() {
+  if (!key) { $('keybox').style.display = 'flex'; light($('srv'), 'off', 'Server: needs robot code'); return; }
+  $('keybox').style.display = 'none';
+  const cmd = 'bb/' + key + '/cmd', status = 'bb/' + key + '/status';
+  client = mqtt.connect(URL_, { clientId: 'bb-web-' + Math.random().toString(16).slice(2, 10), keepalive: 20, reconnectPeriod: 2000, clean: true });
+  client.on('connect', () => { light($('srv'), 'on', 'Server: connected'); client.subscribe(status); });
+  client.on('reconnect', () => light($('srv'), '', 'Server: reconnecting'));
+  client.on('offline', () => light($('srv'), 'off', 'Server: offline'));
+  client.on('message', (t, m) => { lastBeat = String(m) === 'online' ? Date.now() : 0; showRobot(); });
+  client.cmd = cmd;
+}
+
+// the robot says "online" every 5 s; no word for 12 s = offline
+function showRobot() {
+  if (!client) return;
+  const on = Date.now() - lastBeat < 12000;
+  light($('bot'), on ? 'on' : 'off', on ? 'Robot: online' : (lastBeat || client.connected ? 'Robot: offline' : 'Robot: unknown'));
+}
+setInterval(showRobot, 1000);
+
+function send(l, r) { if (client && client.connected) client.publish(client.cmd, l.toFixed(2) + ',' + r.toFixed(2)); }
+
+setInterval(() => { if (dir) { const k = $('spd').value / 100; send(dir.l * k, dir.r * k); } }, 150);
+
+function hold(b) {
+  document.querySelectorAll('button.held').forEach(x => x.classList.remove('held'));
+  b.classList.add('held'); dir = { l: +b.dataset.l, r: +b.dataset.r };
+  const k = $('spd').value / 100; send(dir.l * k, dir.r * k);
+}
+function stop() {
+  const was = dir; dir = null;
+  document.querySelectorAll('button.held').forEach(x => x.classList.remove('held'));
+  send(0, 0); if (was) setTimeout(() => send(0, 0), 120);
+}
+
+document.querySelectorAll('button[data-l]').forEach(b => {
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture?.(e.pointerId); hold(b); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => b.addEventListener(ev, stop));
+});
+$('stop').addEventListener('pointerdown', e => { e.preventDefault(); stop(); });
+const keys = { ArrowUp: '.f', ArrowLeft: '.l', ArrowRight: '.r', ArrowDown: '.b' };
+addEventListener('keydown', e => { const s = keys[e.key]; if (!s || e.repeat) return; e.preventDefault(); hold(document.querySelector(s)); });
+addEventListener('keyup', e => { if (keys[e.key]) stop(); });
+addEventListener('blur', stop);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+$('spd').addEventListener('input', () => $('pct').textContent = $('spd').value + '%');
+$('keybox').addEventListener('submit', e => {
+  e.preventDefault(); key = $('key').value.trim().replace(/[^a-f0-9]/gi, '');
+  if (key) { location.hash = key; connect(); }
+});
+
+if (window.mqtt) connect(); else light($('srv'), 'off', 'Server: could not load');
+}
+</script>
+</body>
+</html>
